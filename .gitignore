@@ -1,0 +1,20 @@
+# DAIN runtime state
+.dain/
+*.db
+*.db-journal
+*.db-wal
+artifacts/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

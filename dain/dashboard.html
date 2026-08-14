@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DAIN Admin</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    body { margin: 0; background: #0a0f0d; color: #d9fbe8; }
+    main { max-width: 920px; margin: 0 auto; padding: 48px 20px; }
+    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: .08em; }
+    h2 { font-size: 16px; margin-top: 0; }
+    .muted { color: #84a692; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 24px; }
+    .card { border: 1px solid #294637; background: #101814; border-radius: 10px; padding: 18px; }
+    input, textarea, select, button { box-sizing: border-box; width: 100%; font: inherit; border-radius: 6px; }
+    input, textarea, select { color: #e9fff2; background: #09100d; border: 1px solid #365744; padding: 10px; margin: 6px 0 12px; }
+    textarea { min-height: 110px; resize: vertical; }
+    button { border: 0; padding: 11px; color: #062011; background: #59e391; font-weight: 700; cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .4; }
+    button.delete-job { width: auto; padding: 6px 9px; color: #ffdede; background: #65343b; }
+    button.secondary { color: #d9fbe8; background: #294637; width: auto; padding: 7px 12px; float: right; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 7px; border-bottom: 1px solid #23382d; vertical-align: top; }
+    code { word-break: break-all; color: #74f0a7; }
+    .error { color: #ff9e9e; min-height: 1.2em; }
+    .ok { color: #74f0a7; }
+    .sim-badge { display: inline-block; margin: 3px 0; padding: 2px 5px; border: 1px solid #d8a13b; border-radius: 4px; color: #ffd273; font-size: 10px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>DAIN</h1>
+  <div class="muted">Distributed compute, starting with one safe node.</div>
+
+  <section id="login" class="card" style="max-width: 380px; margin-top: 28px">
+    <h2>Admin sign in</h2>
+    <form id="login-form">
+      <label>Username<input id="username" value="admin" autocomplete="username"></label>
+      <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </section>
+
+  <section id="app" hidden>
+    <button id="logout" class="secondary">Sign out</button>
+    <div class="grid">
+      <div class="card">
+        <h2>Process a file</h2>
+        <form id="job-form">
+          <label>Attach a file (maximum 25 MiB)<input id="job-file" type="file" required></label>
+          <label>Workload
+            <select id="job-type">
+              <option value="gzip_compress">Compress to GZIP (useful job)</option>
+              <option value="csv_summary">Analyze CSV statistics (CSV files only)</option>
+              <option value="file_sha256">Create SHA-256 report</option>
+            </select>
+          </label>
+          <label><input id="high-resilience" type="checkbox" style="width: auto; margin-right: 8px">High resilience (three copies, two-result majority)</label>
+          <p class="muted">CSV analysis returns verified statistics. GZIP files larger than 8 MiB are automatically split into 4 MiB chunks so multiple workers can process them in parallel.</p>
+          <button id="submit-job" type="submit">Upload and queue job</button>
+          <p id="job-message" class="ok"></p>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Ranking formula</h2>
+        <p><code>overall = 0.60 × reliability + 0.30 × compute + 0.10 × availability</code></p>
+        <p class="muted">Reliability uses an 80% Bayesian starting estimate. Compute compares measured SHA-256 throughput with the fastest connected machine. Availability is based on the latest heartbeat.</p>
+      </div>
+    </div>
+    <div class="card" style="margin-top: 16px; overflow-x: auto">
+      <h2>Machines ranked by overall score</h2>
+      <table>
+        <thead><tr><th>#</th><th>Machine</th><th>Chip / CPU</th><th>GPU</th><th>Overall</th><th>Reliability</th><th>Compute</th><th>Throughput</th><th>Jobs</th><th>Status</th></tr></thead>
+        <tbody id="nodes"></tbody>
+      </table>
+    </div>
+    <div class="card" style="margin-top: 16px; overflow-x: auto">
+      <h2>Recent jobs</h2>
+      <table>
+        <thead><tr><th>ID</th><th>Status</th><th>Node</th><th>Result</th><th></th></tr></thead>
+        <tbody id="jobs"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+  let token = sessionStorage.getItem('dainAdminToken');
+  const login = document.querySelector('#login');
+  const app = document.querySelector('#app');
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  async function api(path, options = {}) {
+    const headers = {'Content-Type': 'application/json', ...(options.headers || {})};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(path, {...options, headers});
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+    return body;
+  }
+
+  async function refresh() {
+    try {
+      const [jobData, nodeData] = await Promise.all([api('/api/jobs'), api('/api/nodes')]);
+      document.querySelector('#jobs').innerHTML = jobData.jobs.map(job => {
+        const result = job.result ? (job.result.digest || job.result.output_sha256) : (job.error || '—');
+        const progress = job.chunk_progress ? `<br><span class="muted">${esc(job.chunk_progress.completed)}/${esc(job.chunk_progress.total)} checkpointed · ${esc(job.chunk_progress.running)} running · ${esc(job.chunk_progress.attempts)} attempts${job.chunk_progress.parity_protected ? ' · parity protected' : ''}${job.chunk_progress.replication_factor > 1 ? ` · ${esc(job.chunk_progress.replication_factor)}× majority` : ''}</span>` : '';
+        const active = ['running', 'assembling'].includes(job.status) || (job.chunk_progress?.running || 0) > 0;
+        const disabled = active ? 'disabled title="An active job cannot be deleted"' : '';
+        const download = job.result?.result_artifact_id ? `<button class="download-result" data-job-id="${esc(job.id)}" data-filename="${esc(job.result.result_filename)}">Download result</button><br>` : '';
+        const workers = Array.isArray(job.result?.completed_by) ? job.result.completed_by.join(', ') : (job.claimed_by || '—');
+        return `<tr><td><code>${esc(job.id)}</code><br><span class="muted">${esc(job.input.filename || job.task_type)}</span></td><td>${esc(job.status)}${progress}</td><td>${esc(workers)}</td><td><code>${esc(result)}</code></td><td>${download}<button class="delete-job" data-job-id="${esc(job.id)}" ${disabled}>Delete</button></td></tr>`;
+      }).join('') || '<tr><td colspan="5" class="muted">No jobs yet.</td></tr>';
+      document.querySelector('#nodes').innerHTML = nodeData.nodes.map(node =>
+        `<tr><td>${esc(node.rank)}</td><td><strong>${esc(node.name)}</strong> ${node.capabilities.simulated ? '<br><span class="sim-badge">SIMULATED</span>' : ''}<br><code>${esc(node.id)}</code><br><span class="muted">${esc(node.capabilities.machine_model || node.capabilities.platform)} · ${esc(node.capabilities.memory || '')}</span></td><td><strong>${esc(node.capabilities.chip || 'Unknown')}</strong><br><span class="muted">${esc(node.capabilities.cpu_count)} logical cores · ${esc(node.capabilities.architecture)}</span></td><td><strong>${esc(node.capabilities.gpu || 'Unknown')}</strong><br><span class="muted">${node.capabilities.gpu_cores ? `${esc(node.capabilities.gpu_cores)} cores` : 'core count unknown'}</span></td><td><strong>${esc(node.overall_score)}</strong></td><td>${esc(node.reliability_score)}%</td><td>${esc(node.compute_score)}%</td><td>${esc(node.sha256_mbps)} MiB/s</td><td>${esc(node.completed_tasks)} ok / ${esc(node.failed_tasks)} failed</td><td>${node.circuit_open ? 'paused by circuit breaker' : esc(node.status)}</td></tr>`
+      ).join('') || '<tr><td colspan="10" class="muted">No nodes registered.</td></tr>';
+    } catch (error) {
+      if (String(error).includes('authentication')) signOut();
+    }
+  }
+
+  function showApp() {
+    login.hidden = true; app.hidden = false; refresh();
+  }
+  function signOut() {
+    token = null; sessionStorage.removeItem('dainAdminToken'); app.hidden = true; login.hidden = false;
+  }
+
+  document.querySelector('#login-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const data = await api('/api/login', {method: 'POST', body: JSON.stringify({username: document.querySelector('#username').value, password: document.querySelector('#password').value})});
+      token = data.token; sessionStorage.setItem('dainAdminToken', token); document.querySelector('#login-error').textContent = ''; showApp();
+    } catch (error) { document.querySelector('#login-error').textContent = error.message; }
+  });
+
+  document.querySelector('#job-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const message = document.querySelector('#job-message');
+    const button = document.querySelector('#submit-job');
+    const file = document.querySelector('#job-file').files[0];
+    const jobType = document.querySelector('#job-type').value;
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      message.textContent = 'File is too large. The maximum is 25 MiB.';
+      return;
+    }
+    if (jobType === 'csv_summary' && !file.name.toLowerCase().endsWith('.csv')) {
+      message.textContent = 'CSV analysis requires a .csv file. Choose GZIP compression for binary files.';
+      return;
+    }
+    try {
+      button.disabled = true;
+      message.textContent = `Uploading ${file.name}…`;
+      const uploadResponse = await fetch('/api/files', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Filename': encodeURIComponent(file.name)
+        },
+        body: file
+      });
+      const upload = await uploadResponse.json();
+      if (!uploadResponse.ok) throw new Error(upload.error || 'Upload failed');
+      message.textContent = 'Upload complete. Queueing worker job…';
+      const data = await api('/api/jobs', {method: 'POST', body: JSON.stringify({
+        task_type: jobType,
+        resilience: document.querySelector('#high-resilience').checked ? 'high' : 'standard',
+        input: {
+          artifact_id: upload.artifact.id,
+          filename: upload.artifact.filename,
+          size: upload.artifact.size
+        }
+      })});
+      const chunks = data.job.chunk_progress?.total;
+      message.textContent = chunks
+        ? `Queued ${data.job.id} as ${chunks} parallel chunks. The combined result will appear below.`
+        : `Queued ${data.job.id}. The result download will appear below.`;
+      document.querySelector('#job-file').value = '';
+      refresh();
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.querySelector('#job-file').addEventListener('change', event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const jobType = document.querySelector('#job-type');
+    if (file.name.toLowerCase().endsWith('.csv')) {
+      jobType.value = 'csv_summary';
+      document.querySelector('#job-message').textContent = 'CSV detected: analytics workload selected.';
+    } else if (jobType.value === 'csv_summary') {
+      jobType.value = 'gzip_compress';
+      document.querySelector('#job-message').textContent = 'Binary/non-CSV file detected: GZIP compression selected.';
+    }
+  });
+  document.querySelector('#logout').addEventListener('click', signOut);
+  document.querySelector('#jobs').addEventListener('click', async event => {
+    const downloadButton = event.target.closest('.download-result');
+    if (downloadButton) {
+      downloadButton.disabled = true;
+      try {
+        const response = await fetch(`/api/jobs/${downloadButton.dataset.jobId}/result-file`, {
+          headers: {'Authorization': `Bearer ${token}`}
+        });
+        if (!response.ok) {
+          const body = await response.json();
+          throw new Error(body.error || 'Download failed');
+        }
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = downloadButton.dataset.filename || 'dain-result.json';
+        link.click();
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        alert(error.message);
+      } finally {
+        downloadButton.disabled = false;
+      }
+      return;
+    }
+    const button = event.target.closest('.delete-job');
+    if (!button || button.disabled) return;
+    const jobId = button.dataset.jobId;
+    if (!confirm(`Delete job ${jobId}? This cannot be undone.`)) return;
+    button.disabled = true;
+    try {
+      await api(`/api/jobs/${jobId}`, {method: 'DELETE'});
+      await refresh();
+    } catch (error) {
+      alert(error.message);
+      button.disabled = false;
+    }
+  });
+  if (token) showApp();
+  setInterval(() => { if (token) refresh(); }, 2000);
+</script>
+</body>
+</html>
