@@ -3,9 +3,10 @@ import hmac
 import json
 import secrets
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
 PASSWORD_ITERATIONS = 310_000
@@ -35,12 +36,23 @@ class Database:
         self.artifacts_dir = self.path.parent / "artifacts"
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """Open a connection, commit or roll back on exit, and always close it.
+
+        ``with sqlite3.connect(...) as db`` only ends the transaction -- it does not
+        close the connection -- so the handle would otherwise stay open until the
+        garbage collector reclaimed it and raised a ResourceWarning.
+        """
         connection = sqlite3.connect(str(self.path), timeout=10)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA journal_mode = WAL")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA journal_mode = WAL")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def initialize(self, admin_user: str, admin_password: str) -> bool:
         """Create tables and the first admin. Returns True when the admin was created."""
