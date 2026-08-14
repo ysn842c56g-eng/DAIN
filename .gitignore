@@ -5,6 +5,9 @@
 *.db-wal
 artifacts/
 
+# Generated load-test fixture (24 MiB, rebuild with scripts/generate_high_load_file.py)
+high-load-24mb.bin
+
 # Python
 __pycache__/
 *.py[cod]

@@ -77,6 +77,26 @@ The coordinator does not trust workers to succeed, so it defends the queue on se
 - **Result verification** — the coordinator independently re-checks returned results before
   marking a job complete.
 
+## Testing
+
+```bash
+python3 -m unittest discover -s tests -t .
+```
+
+25 tests, no dependencies. They cover the task allowlist and result verification, the full
+admin-to-worker job flow over real HTTP, and the failure paths: retries preferring a different
+node, straggler speculation, the circuit breaker, majority consensus on high-resilience jobs,
+chunk splitting and reassembly, and rejection of arbitrary task types.
+
+For load testing, generate the deterministic 24 MiB fixture (just under the 25 MiB upload cap) and
+submit it as a `gzip_compress` job to exercise the chunking and reassembly path:
+
+```bash
+python3 scripts/generate_high_load_file.py   # writes high-load-24mb.bin to the repo root
+```
+
+The file is byte-identical on every run and is not checked into git.
+
 ## Security model
 
 - Admin access uses PBKDF2-hashed passwords (310k iterations) and 12-hour bearer sessions.
